@@ -20,6 +20,8 @@ import {
   AlertCircle,
 } from "lucide-react";
 import CandidateForm from "./components/CandidateForm";
+import InterviewRoom from "./components/InterviewRoom";
+import JoinInterview from "./components/JoinInterview";
 
 
 // ==========================================
@@ -186,6 +188,10 @@ export default function App() {
   });
 
   const [notes, setNotes] = useState({});
+  const [activeRoom, setActiveRoom] = useState(() =>
+    new URLSearchParams(window.location.search).get("room")
+  );
+  const [showJoinRoom, setShowJoinRoom] = useState(false);
 
   const requestVersion = useRef(0);
 
@@ -234,7 +240,6 @@ export default function App() {
     }
   }, []);
 
-
   // ==========================================
   // WEBSOCKET + POLLING FALLBACK
   // ==========================================
@@ -243,7 +248,6 @@ export default function App() {
     let socket;
     let reconnectTimer;
     let disposed = false;
-    let socketConnected = false;
 
     function connectWebSocket() {
       if (disposed) return;
@@ -253,7 +257,6 @@ export default function App() {
       socket.onopen = () => {
         if (disposed) return;
 
-        socketConnected = true;
         setConnected(true);
         fetchState();
       };
@@ -271,7 +274,6 @@ export default function App() {
       socket.onclose = () => {
         if (disposed) return;
 
-        socketConnected = false;
         setConnected(false);
 
         reconnectTimer = setTimeout(
@@ -284,7 +286,7 @@ export default function App() {
     fetchState();
     connectWebSocket();
 
-    // Poll every 5 seconds when WebSocket is unavailable.
+    // Poll every 5 seconds as a synchronization safety net.
     const pollingTimer = setInterval(() => {
       fetchState();
     }, 5000);
@@ -369,6 +371,24 @@ async function createCandidate(candidateData) {
     }
   }
 
+  function joinRoom(roomCode) {
+    const code = roomCode?.trim();
+    if (!code) return;
+    const url = new URL(window.location.href);
+    url.searchParams.set("room", code);
+    window.history.replaceState({}, "", url.toString());
+    setActiveRoom(code);
+    setShowJoinRoom(false);
+    setActionError("");
+  }
+
+  function leaveRoom() {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("room");
+    window.history.replaceState({}, "", url.toString());
+    setActiveRoom(null);
+    setShowJoinRoom(true);
+  }
 
   // ==========================================
   // INTERVIEW SCHEDULING
@@ -442,6 +462,18 @@ async function createCandidate(candidateData) {
 
 
   // ==========================================
+  // INTERVIEW ROOM ROUTING
+  // ==========================================
+
+  if (activeRoom) {
+    return <InterviewRoom key={activeRoom} roomCode={activeRoom} onLeave={leaveRoom} />;
+  }
+
+  if (showJoinRoom) {
+    return <JoinInterview onJoin={joinRoom} onBack={() => setShowJoinRoom(false)} />;
+  }
+
+  // ==========================================
   // DASHBOARD UI
   // ==========================================
 
@@ -503,6 +535,11 @@ async function createCandidate(candidateData) {
             </span>
 
           </div>
+
+          <button type="button" onClick={() => setShowJoinRoom(true)}
+                  className="btn-secondary flex items-center gap-2">
+            <Video size={16} /> Join with Room Code
+          </button>
 
           {/* ROLE SWITCHER */}
 
@@ -735,6 +772,7 @@ async function createCandidate(candidateData) {
                     disabled={
                       busy ||
                       candidates.length === 0 ||
+                      !taskForm.candidate_id ||
                       !taskForm.title.trim() ||
                       !taskForm.description.trim()
                     }
@@ -1205,6 +1243,14 @@ async function createCandidate(candidateData) {
                                         text-slate-600">
                             {interview.status}
                           </p>
+
+                          {!isEmployer && interview.status === "Scheduled" && (
+                            <button type="button"
+                                    onClick={() => joinRoom(interview.room_code)}
+                                    className="btn-primary mt-3 flex items-center gap-2">
+                              <ModeIcon size={16} /> Join Interview
+                            </button>
+                          )}
 
                         </div>
 

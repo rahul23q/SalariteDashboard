@@ -4,6 +4,9 @@ from datetime import timezone
 from typing import Literal
 from uuid import uuid4
 from pathlib import Path
+from datetime import datetime
+from interview_manager import interview_manager
+from database import SessionLocal
 
 from fastapi import (
     FastAPI,
@@ -603,3 +606,144 @@ if static.exists():
         ),
         name="frontend"
     )
+
+# ==========================================
+# VALIDATE INTERVIEW ROOM
+# ==========================================
+
+@app.get("/api/interview-rooms/{room_code}")
+def validate_interview_room(
+    room_code: str,
+    db: Session = Depends(get_db)
+):
+
+    interview = (
+        db.query(Interview)
+        .filter(Interview.room_code == room_code)
+        .first()
+    )
+
+    if not interview:
+
+        raise HTTPException(
+            status_code=404,
+            detail="Invalid interview room code."
+        )
+
+    if interview.status != "Scheduled":
+
+        raise HTTPException(
+            status_code=403,
+            detail="This interview is no longer active."
+        )
+
+    return {
+        "room_code": interview.room_code,
+        "mode": interview.mode,
+        "status": interview.status,
+        "scheduled_time": interview.scheduled_time
+    }
+
+# ==========================================
+# INTERVIEW COMMUNICATION WEBSOCKET
+# ==========================================
+
+@app.websocket("/ws/interview/{room_code}")
+async def interview_websocket(
+    websocket: WebSocket,
+    room_code: str
+):
+
+    with SessionLocal() as db:
+
+        interview = (
+            db.query(Interview)
+            .filter(Interview.room_code == room_code)
+            .first()
+        )
+
+        if not interview or interview.status != "Scheduled":
+
+            await websocket.close(code=1008)
+            return
+
+        mode = interview.mode
+
+    connected = await interview_manager.connect(
+        room_code,
+        websocket
+    )
+
+    if not connected:
+        return
+
+    allowed_types = {"chat"}
+
+    if mode in {"Video", "Voice"}:
+
+        allowed_types.update({
+            "offer",
+            "answer",
+            "ice_candidate"
+        })
+
+    try:
+
+        while True:
+
+            raw_message = await websocket.receive_text()
+
+            if len(raw_message) > 65536:
+
+                await websocket.close(code=1009)
+                break
+
+            try:
+                import json
+                message = json.loads(raw_message)
+            except ValueError:
+                continue
+
+            if not isinstance(message, dict):
+                continue
+
+            message_type = message.get("type")
+
+            if message_type not in allowed_types:
+                continue
+
+            if message_type == "chat":
+
+                content = message.get("message")
+
+                if not isinstance(content, str):
+                    continue
+
+                content = content.strip()[:2000]
+
+                if not content:
+                    continue
+
+                message = {
+                    "type": "chat",
+                    "message": content,
+                    "timestamp": datetime.now(
+                        timezone.utc
+                    ).isoformat()
+                }
+
+            await interview_manager.relay(
+                room_code,
+                websocket,
+                message
+            )
+
+    except WebSocketDisconnect:
+        pass
+
+    finally:
+
+        await interview_manager.disconnect(
+            room_code,
+            websocket
+        )
